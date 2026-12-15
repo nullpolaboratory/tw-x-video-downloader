@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "X動画ダウンロード",
+  "version": "1.0.0",
+  "description": "X（旧Twitter）から動画をダウンロードするChromeブラウザ拡張機能",
+  "minimum_chrome_version": "111",
+  "permissions": [
+    "downloads",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://twitter.com/*",
+        "https://x.com/*"
+      ],
+      "js": [
+        "hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://twitter.com/*",
+        "https://x.com/*"
+      ],
+      "js": [
+        "filename.js",
+        "history.js",
+        "i18n.js",
+        "inject.js"
+      ]
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon016.png",
+      "32": "icons/icon032.png",
+      "48": "icons/icon048.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/icon016.png",
+    "32": "icons/icon032.png",
+    "48": "icons/icon048.png",
+    "128": "icons/icon128.png"
+  }
+}
