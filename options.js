@@ -7,7 +7,7 @@
     // この拡張機能ごとの違い
     const CONFIG = {
         appId: 'x_video_dl',
-        name: 'X Video Downloader',
+        name: 'ツイッター動画ダウンロード',
         multiFile: true,      // 1回の操作で複数ファイルを保存し得るか(連番の警告に使う)
         sampleExt: 'mp4',   // プレビューに付ける拡張子
         hasQuoted: false,      // 「引用ツイート画像も含む」の設定を持つか(x_img_dl だけ)

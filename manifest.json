@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "X動画ダウンロード",
+  "name": "ツイッター動画ダウンロード",
   "version": "1.0.0",
   "description": "X（旧Twitter）から動画をダウンロードするChromeブラウザ拡張機能",
   "minimum_chrome_version": "111",
