@@ -20,8 +20,10 @@
     // 同じポストが複数回出てきても、mediaKeyで重複を除く
     const store = new Map();
 
+    // 旧UIは /i/api/graphql/、新UIは https://api.x.com/graphql/ に届く。両方に合うよう /graphql/ で見る。
+    // (動画を含まないレスポンスは、processText の先頭で読み飛ばす)
     function isTargetUrl(url) {
-        return typeof url === 'string' && url.indexOf('/i/api/graphql/') !== -1;
+        return typeof url === 'string' && url.indexOf('/graphql/') !== -1;
     }
 
     // variants の中から mp4 だけを対象に、最高ビットレートのURLを返す。
@@ -74,30 +76,33 @@
         const used = new Set();
         try {
             const cs = article.content_state;
-            if (cs && Array.isArray(cs.blocks) && cs.entityMap) {
+            // 旧UIの通信は entityMap / entityRanges / mediaItems / mediaId、
+            // 新UIの通信は entity_map / entity_ranges / media_items / media_id という表記。両方に対応する。
+            const rawMap = cs && (cs.entityMap || cs.entity_map);
+            if (cs && Array.isArray(cs.blocks) && rawMap) {
                 const entityMap = new Map();
-                if (Array.isArray(cs.entityMap)) {
-                    for (const item of cs.entityMap) {
+                if (Array.isArray(rawMap)) {
+                    for (const item of rawMap) {
                         if (item && item.value) {
                             entityMap.set(String(item.key), item.value);
                         }
                     }
                 } else {
-                    for (const key of Object.keys(cs.entityMap)) {
-                        entityMap.set(String(key), cs.entityMap[key]);
+                    for (const key of Object.keys(rawMap)) {
+                        entityMap.set(String(key), rawMap[key]);
                     }
                 }
 
                 for (const block of cs.blocks) {
-                    const ranges = (block && block.entityRanges) || [];
+                    const ranges = (block && (block.entityRanges || block.entity_ranges)) || [];
                     for (const range of ranges) {
                         const entity = entityMap.get(String(range.key));
                         if (!entity || entity.type !== 'MEDIA') {
                             continue;
                         }
-                        const items = (entity.data && entity.data.mediaItems) || [];
+                        const items = (entity.data && (entity.data.mediaItems || entity.data.media_items)) || [];
                         for (const item of items) {
-                            const m = byId.get(String(item.mediaId));
+                            const m = byId.get(String(item.mediaId != null ? item.mediaId : item.media_id));
                             if (m && !used.has(m)) {
                                 used.add(m);
                                 ordered.push(m);
@@ -142,9 +147,14 @@
         }
 
         // 2. Xの記事(Article)内の動画
-        const article = node.article
-            && node.article.article_results
-            && node.article.article_results.result;
+        collectArticleVideos(ids, node);
+    }
+
+    // ポストを表すオブジェクトに記事があれば、記事の中の動画を、ポストID(ids)の動画として登録する
+    function collectArticleVideos(ids, tweet) {
+        const article = tweet.article
+            && tweet.article.article_results
+            && tweet.article.article_results.result;
         if (article && Array.isArray(article.media_entities)) {
             for (const m of orderArticleMedia(article)) {
                 if (!m || !m.media_info || m.media_info.__typename !== 'ApiVideo') {
@@ -157,6 +167,21 @@
                 const key = m.media_key || m.media_id || url;
                 ids.forEach(id => register(id, key, url));
             }
+        }
+    }
+
+    // 新UIのポストから動画を集める。
+    // 新UIは、投稿IDが rest_id、動画が media_entities2 に入っている(legacy.id_str や extended_entities は無い)。
+    function collectFromNewTweet(node) {
+        for (const m of node.media_entities2) {
+            if (!m || (m.type !== 'video' && m.type !== 'animated_gif')) {
+                continue;
+            }
+            const url = pickBestMp4(m.video_info && m.video_info.variants);
+            if (!url) {
+                continue;
+            }
+            register(node.rest_id, m.media_key || m.id_str || url, url);
         }
     }
 
@@ -174,6 +199,16 @@
         }
         if (node.legacy && typeof node.legacy === 'object' && typeof node.legacy.id_str === 'string') {
             collectFromTweet(node);
+        }
+        if (typeof node.rest_id === 'string' && Array.isArray(node.media_entities2)) {
+            collectFromNewTweet(node);
+        }
+        // 新UIの記事の通信(ArticleByTweetId)は、投稿IDがツイート自身ではなく、1つ外側の枠(rest_id と result を持つ)にある
+        if (typeof node.rest_id === 'string') {
+            const owner = node.article ? node : (node.result && typeof node.result === 'object' && node.result.article ? node.result : null);
+            if (owner) {
+                collectArticleVideos([node.rest_id], owner);
+            }
         }
         for (const key in node) {
             const child = node[key];
@@ -205,6 +240,88 @@
             console.debug('[XVD] JSON.parse failed:', e);
         }
     }
+
+    // ---- 初回読み込みのデータ(HTMLに埋め込まれたJSON)を読む仕組み ----
+    // (x_video_dl と x_post_copy_save で同じ内容。どちらも同じページ(MAIN world)で動くので、
+    //  先に動いたほうだけが仕掛け、もう一方は聞き役として登録するだけにする)
+    //
+    // 新UIは、最初に開いたページのデータを通信(fetch)ではなく、HTMLの <script> に埋め込んで届ける。
+    // 中身は、ページ自身が $R.tsr(配列)に代入していく { kind: 0, value: '{"data":…}' } の value(JSON文字列)。
+    // この代入を横から見て、JSONの文字列を聞き役に渡す。ページの動作は変えない。
+    // 失敗してもページに影響しないよう、すべて try/catch で包む。
+    function subscribeEmbeddedData(listener) {
+        try {
+            let hub = window.__xextEmbeddedHub;
+            if (hub) {
+                hub.listeners.push(listener);
+                return;
+            }
+            hub = { listeners: [listener], seen: new WeakSet() };
+            window.__xextEmbeddedHub = hub;
+
+            const notify = (entry) => {
+                try {
+                    if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') return;
+                    const text = entry.value;
+                    // '{"data":' で始まるものだけ(通信のレスポンス本文と同じ形)
+                    if (text.charCodeAt(0) !== 123 || text.indexOf('"data"') < 0 || text.indexOf('"data"') > 3) return;
+                    if (hub.seen.has(entry)) return;
+                    hub.seen.add(entry);
+                    hub.listeners.forEach((fn) => {
+                        try { fn(text); } catch (e) { /* 無視 */ }
+                    });
+                } catch (e) {
+                    // 無視
+                }
+            };
+
+            // 配列への代入(= $R.tsr[n] = …)を見張る。すでに入っている分も渡す
+            const watch = (arr) => {
+                if (!arr || typeof arr !== 'object') return arr;
+                try {
+                    for (let i = 0; i < arr.length; i++) notify(arr[i]);
+                } catch (e) {
+                    // 無視
+                }
+                return new Proxy(arr, {
+                    set(target, key, value) {
+                        const ok = Reflect.set(target, key, value);
+                        notify(value);
+                        return ok;
+                    }
+                });
+            };
+
+            const existing = window.$R;
+            const holder = (existing && typeof existing === 'object') ? existing : {};
+            let tsr = watch(holder.tsr);
+            Object.defineProperty(holder, 'tsr', {
+                configurable: true,
+                enumerable: true,
+                get() { return tsr; },
+                set(value) { tsr = watch(value); }
+            });
+            if (!existing) {
+                // ページが (self.$R = self.$R || {})["tsr"] = [] と書くので、$R は先に用意しておく。
+                // 代入されたものは、用意したオブジェクトに取り込む。
+                Object.defineProperty(window, '$R', {
+                    configurable: true,
+                    enumerable: true,
+                    get() { return holder; },
+                    set(value) {
+                        if (value && value !== holder && typeof value === 'object') {
+                            for (const key of Object.keys(value)) holder[key] = value[key];
+                        }
+                    }
+                });
+            }
+        } catch (e) {
+            // 無視(仕掛けに失敗しても、通信の傍受は動く)
+        }
+    }
+
+    // 初回読み込みのデータ(新UI)も、通信のレスポンスと同じように読む
+    subscribeEmbeddedData(processText);
 
     // ---- fetch をラップ ----
     const originalFetch = window.fetch;

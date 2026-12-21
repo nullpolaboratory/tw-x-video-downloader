@@ -51,7 +51,7 @@ function sortXExtButtons(actionsBar) {
 }
 
 function injectDownloadButton(tweetElement) {
-    if (tweetElement.parentElement.closest('article[data-testid="tweet"]')) {
+    if (XDOM.isNestedPost(tweetElement)) {
         return; // Skip quoted tweets
     }
     // Check for the specific video downloader button
@@ -61,12 +61,15 @@ function injectDownloadButton(tweetElement) {
         return; // Skip if video button already exists
     }
 
-    const actionsBar = tweetElement.querySelector('div[role="group"]');
+    const actionsBar = XDOM.findActionBar(tweetElement);
     if (!actionsBar) {
         return;
     }
 
     const downloadButtonContainer = createDownloadButton();
+    if (XDOM.isNewPost(tweetElement)) {
+        downloadButtonContainer.style.flexShrink = '0'; // 新UIのバーは幅が詰まると縮むので、ボタンは縮めない
+    }
     downloadButtonContainer.addEventListener('click', (event) => {
         event.stopPropagation();
         event.preventDefault();
@@ -201,6 +204,16 @@ function createDownloadButton() {
 }
 
 function extractTweetInfo(tweetElement) {
+    // 新UI(data-testid が無い画面)は、xdom.js で取り出す。投稿時刻は画面に <time> が無いので、投稿IDから求める
+    if (XDOM.isNewPost(tweetElement)) {
+        const info = XDOM.extractNewInfo(tweetElement);
+        if (!info) {
+            return null;
+        }
+        const fromId = XFN.timestampFromTweetId(info.tweetId);
+        return { ...info, timestamp: fromId !== null ? fromId : Date.now() };
+    }
+
     // Find all permalink anchors that contain a time element.
     const permalinkAnchors = Array.from(tweetElement.querySelectorAll('a[href*="/status/"]')).filter(a => a.querySelector('time'));
 
@@ -306,7 +319,8 @@ async function handleDownloadClick(tweetElement) {
 // 同じフレームに集中した変更は Set でまとめ、次の描画の直前に1回だけ処理する。
 // 監視対象は document.body 全体。primaryColumn は画面遷移で作り直されることがあり、
 // 古い要素を監視し続けるとボタンが付かなくなるため。
-const TWEET_SELECTOR = 'article[data-testid="tweet"]';
+// 投稿の目印は、旧UIと新UIの両方(xdom.js)
+const TWEET_SELECTOR = XDOM.POST_SELECTOR;
 const pendingTweets = new Set();
 let flushScheduled = false;
 
@@ -340,12 +354,23 @@ function queueTweetsIn(node) {
     node.querySelectorAll(TWEET_SELECTOR).forEach(queueTweet);
 }
 
+// 新UIは、読み込み中の枠(スケルトン)を先に出し、あとから投稿の中身に差し替える。
+// 枠の段階では data-href などが付いていないことがあるので、それらの属性が付いたとき・変わったときも対象にする。
 const tweetObserver = new MutationObserver(mutations => {
     for (const mutation of mutations) {
+        if (mutation.type === 'attributes') {
+            queueTweetsIn(mutation.target);
+            continue;
+        }
         mutation.addedNodes.forEach(queueTweetsIn);
     }
 });
-tweetObserver.observe(document.body, { childList: true, subtree: true });
+tweetObserver.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: XDOM.OBSERVED_ATTRIBUTES
+});
 
 // すでに表示されているツイートには、すぐ注入する
 document.querySelectorAll(TWEET_SELECTOR).forEach(tweet => injectDownloadButton(tweet));
