@@ -210,6 +210,10 @@ Settings are stored only in the browser (`chrome.storage.local`). Nothing is sen
 
 Versions 1.1.0 and 1.2.0 were local test versions and were not released.
 
+### v1.3.3
+
+- Adapted to X's changed delivery of initial page data.
+
 ### v1.3.2
 
 - Fixed the main post not being identified on the individual page of an edited post.

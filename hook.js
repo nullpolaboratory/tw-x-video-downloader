@@ -246,8 +246,9 @@
     //  先に動いたほうだけが仕掛け、もう一方は聞き役として登録するだけにする)
     //
     // 新UIは、最初に開いたページのデータを通信(fetch)ではなく、HTMLの <script> に埋め込んで届ける。
-    // 中身は、ページ自身が $R.tsr(配列)に代入していく { kind: 0, value: '{"data":…}' } の value(JSON文字列)。
-    // この代入を横から見て、JSONの文字列を聞き役に渡す。ページの動作は変えない。
+    // 旧形式は $R.tsr(配列)への { kind: 0, value: '{"data":…}' } の代入、
+    // 新形式は data-graphql-request-stream のJSON配列を
+    // x-web:graphql-request-stream イベントで渡す形。どちらも横から読むだけで、ページの動作は変えない。
     // 失敗してもページに影響しないよう、すべて try/catch で包む。
     function subscribeEmbeddedData(listener) {
         try {
@@ -256,24 +257,53 @@
                 hub.listeners.push(listener);
                 return;
             }
-            hub = { listeners: [listener], seen: new WeakSet() };
+            hub = { listeners: [listener], seen: new WeakSet(), seenStreamTexts: new Set() };
             window.__xextEmbeddedHub = hub;
+
+            const notifyText = (text) => {
+                // '{"data":' で始まるものだけ(通信のレスポンス本文と同じ形)
+                if (typeof text !== 'string' || text.charCodeAt(0) !== 123
+                    || text.indexOf('"data"') < 0 || text.indexOf('"data"') > 3) return;
+                hub.listeners.forEach((fn) => {
+                    try { fn(text); } catch (e) { /* 無視 */ }
+                });
+            };
 
             const notify = (entry) => {
                 try {
                     if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') return;
-                    const text = entry.value;
-                    // '{"data":' で始まるものだけ(通信のレスポンス本文と同じ形)
-                    if (text.charCodeAt(0) !== 123 || text.indexOf('"data"') < 0 || text.indexOf('"data"') > 3) return;
                     if (hub.seen.has(entry)) return;
                     hub.seen.add(entry);
-                    hub.listeners.forEach((fn) => {
-                        try { fn(text); } catch (e) { /* 無視 */ }
-                    });
+                    notifyText(entry.value);
                 } catch (e) {
                     // 無視
                 }
             };
+
+            // 新形式: [{ kind: 0, name: 'ArticleByTweetId' },
+            //          { kind: 1, result: { kind: 0, value: { data: … } } }, …]
+            // ページ自身がイベントで渡し、あとから drain イベントでも同じ文字列を渡すことがあるため、
+            // 同じ文字列は1回だけ処理する。preventDefault はしない(ページ側の受け取りを止めない)。
+            const notifyStream = (event) => {
+                try {
+                    const text = event && event.detail;
+                    if (typeof text !== 'string' || hub.seenStreamTexts.has(text)) return;
+                    if (hub.seenStreamTexts.size > 100) hub.seenStreamTexts.clear();
+                    hub.seenStreamTexts.add(text);
+                    const entries = JSON.parse(text);
+                    if (!Array.isArray(entries)) return;
+                    for (const entry of entries) {
+                        const value = entry && entry.result && entry.result.value;
+                        if (value && typeof value === 'object' && value.data) {
+                            notifyText(JSON.stringify(value));
+                        }
+                    }
+                } catch (e) {
+                    // 無視
+                }
+            };
+            document.addEventListener('x-web:graphql-request-stream', notifyStream);
+            document.addEventListener('x-web:graphql-request-stream-drain', notifyStream);
 
             // 配列への代入(= $R.tsr[n] = …)を見張る。すでに入っている分も渡す
             const watch = (arr) => {
